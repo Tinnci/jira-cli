@@ -34,7 +34,9 @@ jobs:
         run: make deps
 
       - name: Run linter
-        run: make lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.12.2
 
       - name: Run tests
         run: make test
