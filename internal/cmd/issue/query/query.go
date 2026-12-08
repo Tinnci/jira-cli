@@ -11,7 +11,10 @@ import (
 	"github.com/ankitpokhrel/jira-cli/internal/cmdutil"
 )
 
-const maxLimit = 1000
+const (
+	defaultLimit = 100
+	maxLimit     = 1000
+)
 
 // NewCmdQuery is a query command.
 func NewCmdQuery() *cobra.Command {
@@ -26,7 +29,7 @@ not added to it.`,
 	}
 	cmd.Flags().String("jql", "", "JQL query (required)")
 	cmd.Flags().Uint("from", 0, "Index of the first issue")
-	cmd.Flags().Uint("limit", 100, "Issues per call, at most 1000 (Jira may cap it lower)")
+	cmd.Flags().Uint("limit", defaultLimit, "Issues per call, at most 1000 (Jira may cap it lower)")
 	cmd.Flags().String("fields", "", "Comma-separated fields; empty for Jira's default navigable fields")
 	cmd.Flags().Bool("no-validate", false, "Leave out unknown or hidden issue keys instead of failing (validateQuery=false)")
 	cmd.Flags().String("expand", "", "Jira expand list, e.g. changelog for each issue's history")
