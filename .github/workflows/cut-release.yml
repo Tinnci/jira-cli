@@ -1,0 +1,120 @@
+name: Cut Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump type (or custom)"
+        required: true
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+          - custom
+      custom_version:
+        description: "Custom semver without 'v' (e.g. 0.1.1, used when bump=custom)"
+        required: false
+        default: ""
+        type: string
+      skip_ci_check:
+        description: "Skip verifying CI passed on HEAD (emergency only)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: cut-release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  cut-release:
+    name: Tag & Trigger Release
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout main (full history)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - if: ${{ !inputs.skip_ci_check }}
+        name: Verify CI passed on HEAD
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          HEAD_SHA="$(git rev-parse HEAD)"
+          for attempt in $(seq 1 90); do
+            read -r status conclusion url < <(
+              gh run list --workflow ci.yml --commit "$HEAD_SHA" --limit 1 --json status,conclusion,url \
+                | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d[0] if d else None; print(f"{r.get(\"status\") or \"missing\"} {r.get(\"conclusion\") or \"none\"} {r.get(\"url\") or \"-\"}" if r else "missing none -")'
+            )
+            if [ "$status" = "completed" ]; then
+              if [ "$conclusion" = "success" ]; then
+                echo "CI passed on $HEAD_SHA ($url)"
+                exit 0
+              fi
+              echo "::error::CI on $HEAD_SHA finished with conclusion=$conclusion ($url)"
+              exit 1
+            fi
+            if [ "$status" = "missing" ] && [ "$attempt" -ge 3 ]; then
+              echo "::error::No CI run found for $HEAD_SHA."
+              exit 1
+            fi
+            echo "Waiting for CI on $HEAD_SHA (status=$status, attempt=$attempt/90)..."
+            sleep 10
+          done
+          echo "::error::Timed out waiting for CI on $HEAD_SHA"
+          exit 1
+
+      - name: Compute next tag
+        id: version
+        shell: bash
+        run: |
+          LATEST_TAG="$(git tag --list 'v*.*.*' --sort=-v:refname | head -n 1)"
+          NEW_VER=$(python3 - "${{ inputs.bump }}" "${{ inputs.custom_version }}" "$LATEST_TAG" << 'PYEOF'
+          import re, sys
+
+          bump, custom, latest = sys.argv[1], sys.argv[2].strip().lstrip("v"), sys.argv[3].strip().lstrip("v")
+          if bump == "custom":
+              if not re.match(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$", custom):
+                  raise SystemExit(f"Invalid custom_version: {custom}")
+              nxt = custom
+          else:
+              curr = latest or "0.1.0"
+              core = curr.split("-")[0].split("+")[0]
+              maj, min_, pat = map(int, core.split("."))
+              if bump == "major":
+                  nxt = f"{maj + 1}.0.0"
+              elif bump == "minor":
+                  nxt = f"{maj}.{min_ + 1}.0"
+              else:
+                  nxt = f"{maj}.{min_}.{pat + 1}"
+          print(nxt)
+          PYEOF
+          )
+          NEW_TAG="v${NEW_VER}"
+          if git show-ref --verify --quiet "refs/tags/$NEW_TAG"; then
+            echo "::error::Tag $NEW_TAG already exists."
+            exit 1
+          fi
+          echo "version=$NEW_VER" >> "$GITHUB_OUTPUT"
+          echo "tag=$NEW_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Tag, push & trigger release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NEW_TAG="${{ steps.version.outputs.tag }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$NEW_TAG" -m "Release $NEW_TAG"
+          git push origin "refs/tags/$NEW_TAG"
+          gh workflow run release.yml --ref "$NEW_TAG"

@@ -3,6 +3,10 @@ name: Release
 permissions:
   contents: write
 
+concurrency:
+  group: release-jira-cli
+  cancel-in-progress: false
+
 on:
   push:
     tags:
@@ -20,16 +24,22 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "^1.26.5"
-      - name: Build Windows binary
+      - name: Build and verify Windows binary
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
           $tag = "${{ github.ref_name }}"
-          if (-not $tag.StartsWith("v")) { $tag = "v0.1.0" }
+          if (-not $tag.StartsWith("v")) {
+            $tag = (git describe --tags --abbrev=0 2>$null)
+            if (-not $tag) { $tag = "v0.0.0-dev" }
+          }
           $exe = "release-assets/jira-$tag-windows-amd64.exe"
           $env:GOOS = "windows"
           $env:GOARCH = "amd64"
           go build -trimpath -ldflags "-s -w" -o $exe ./cmd/jira
+          if ($LASTEXITCODE -ne 0) { throw "go build failed" }
+          & $exe --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Compiled jira.exe smoke test failed" }
           $hash = (Get-FileHash -Path $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $([System.IO.Path]::GetFileName($exe))" | Set-Content -Path release-assets/SHA256SUMS.txt -Encoding utf8
           $ver = $tag.TrimStart("v")
@@ -48,6 +58,13 @@ jobs:
           $json = $manifest | ConvertTo-Json -Depth 4
           $json | Set-Content -Path release-assets/latest.json -Encoding utf8
           $json | Set-Content -Path release-assets/jira-cli-latest.json -Encoding utf8
+      - name: Upload dry-run artifacts
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: jira-cli-release-assets
+          path: release-assets/
+          retention-days: 7
       - name: Publish binary-only redistributable
         if: startsWith(github.ref, 'refs/tags/v') && env.RELEASES_PUBLISH_TOKEN != ''
         env:
